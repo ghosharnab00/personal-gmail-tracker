@@ -1,0 +1,13 @@
+name = "personal-gmail-tracker"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Create your own free KV namespace:
+#   npx wrangler kv namespace create TRACK_KV
+# Then replace YOUR_KV_NAMESPACE_ID below with the ID Wrangler prints.
+[[kv_namespaces]]
+binding = "TRACK_KV"
+id = "YOUR_KV_NAMESPACE_ID"
+
+# Store your API secret in Cloudflare Secrets (never commit it):
+#   npx wrangler secret put API_SECRET

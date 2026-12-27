@@ -1,0 +1,228 @@
+/* Scoped styles injected into Gmail — Personal Gmail Read Tracker */
+
+.gt-toggle-wrap {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.gt-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 16px;
+  border: 1px solid #dadce0;
+  background: #f8f9fa;
+  color: #5f6368;
+  font-family: "Google Sans", Roboto, Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+
+.gt-toggle:hover {
+  box-shadow: 0 1px 3px rgba(60, 64, 67, 0.16);
+}
+
+.gt-toggle svg {
+  flex-shrink: 0;
+}
+
+.gt-toggle--on {
+  background: #e7f5ff;
+  border-color: #74c0fc;
+  color: #0077cc;
+}
+
+.gt-toggle--on:hover {
+  background: #d0ebff;
+}
+
+.gt-toggle--off {
+  background: #f1f3f4;
+  border-color: #dadce0;
+  color: #5f6368;
+}
+
+.gt-toggle--setup {
+  background: #fef7e0;
+  border-color: #fdd663;
+  color: #b06000;
+}
+
+/* Sent list checkmark badge aligned before "To: ..." */
+.gt-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  margin-right: 6px;
+  vertical-align: -3px;
+  flex-shrink: 0;
+}
+
+.gt-badge--opened {
+  color: #0095f6;
+}
+
+.gt-badge--sent {
+  color: #8696a0;
+}
+
+.gt-badge--pending {
+  color: #d97706;
+}
+
+.gt-click-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: #0095f6;
+  color: #ffffff;
+  font-family: "Google Sans", Roboto, Arial, sans-serif;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* Thread header pill badge */
+.gt-thread-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 10px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: "Google Sans", Roboto, Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.gt-thread-badge--opened {
+  background: #e7f5ff;
+  border: 1px solid #bae6fd;
+  color: #0077cc;
+}
+
+.gt-thread-badge--sent {
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #64748b;
+}
+
+/* Right-most row tags in Gmail Sent list */
+.gt-row-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 7px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-family: "Google Sans", Roboto, Arial, sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.4;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.gt-row-tag--active {
+  background: #e7f5ff;
+  color: #0077cc;
+  border: 1px solid #74c0fc;
+}
+
+.gt-row-tag--active::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #0095f6;
+  animation: gtPulse 2s ease-in-out infinite;
+}
+
+@keyframes gtPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.gt-row-tag--followup {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+}
+
+/* Inline 24h/48h follow-up reminder card inside Gmail thread */
+.gt-reminder-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 14px 56px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid #fde68a;
+  border-left: 3.5px solid #f59e0b;
+  background: linear-gradient(180deg, #fffdf5 0%, #fffbeb 100%);
+  color: #334155;
+  font-family: "Google Sans", Roboto, Arial, sans-serif;
+  font-size: 12.5px;
+  line-height: 1.45;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+.gt-reminder-text {
+  color: #334155;
+}
+
+.gt-reminder-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.gt-reminder-btn {
+  border: 1px solid #fcd34d;
+  background: #ffffff;
+  color: #b45309;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: all 0.14s ease;
+}
+
+.gt-reminder-btn:hover {
+  background: #fef3c7;
+  border-color: #f59e0b;
+}
+
+.gt-reminder-btn--muted {
+  border-color: transparent;
+  background: transparent;
+  color: #64748b;
+  padding: 2px 4px;
+  text-decoration: underline;
+}
+
+.gt-reminder-btn--muted:hover {
+  background: transparent;
+  color: #334155;
+}

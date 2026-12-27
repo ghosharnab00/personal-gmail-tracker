@@ -1,0 +1,12 @@
+# Local state & secrets
+backend/dev-data.json
+backend/.dev.vars
+backend/.wrangler/
+backend/wrangler.local.toml
+.env
+.env.*
+node_modules/
+
+# OS / editor noise
+.DS_Store
+*.log
