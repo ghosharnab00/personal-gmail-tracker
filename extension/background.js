@@ -215,7 +215,10 @@ async function runSync(options = {}) {
     // Ask the Worker "has anything changed since <token>?". If not, it answers
     // {unchanged:true} cheaply and we keep the local list as it is.
     const stored = await chrome.storage.local.get("syncVersion");
-    const since = !options.force && stored.syncVersion ? `?since=${encodeURIComponent(stored.syncVersion)}` : "";
+    const since =
+      !options.force && !pending.length && stored.syncVersion
+        ? `?since=${encodeURIComponent(stored.syncVersion)}`
+        : "";
     const data = await apiFetch(settings, `/api/emails${since}`);
     const unchanged = Boolean(data.unchanged);
     const remoteEmails = Array.isArray(data.emails) ? data.emails : [];
