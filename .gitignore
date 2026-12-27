@@ -3,6 +3,7 @@ backend/dev-data.json
 backend/.dev.vars
 backend/.wrangler/
 backend/wrangler.local.toml
+HANDOFF.md
 .env
 .env.*
 node_modules/

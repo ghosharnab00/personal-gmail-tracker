@@ -92,7 +92,7 @@ function isSafeHttpUrl(raw) {
 function classifyClient(userAgent) {
   const ua = (userAgent || "").toLowerCase();
   if (ua.includes("googleimageproxy")) return "Gmail Image Proxy";
-  if (ua.includes("apple")) return "Apple Mail (may prefetch)";
+  if (/apple\s?mail|com\.apple\.mail|applemail/.test(ua)) return "Apple Mail (may prefetch)";
   if (ua.includes("outlook") || ua.includes("microsoft")) return "Outlook";
   if (ua.includes("curl")) return "curl / test client";
   return "Email client";

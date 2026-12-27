@@ -174,7 +174,17 @@ async function notifyNewOpens(newEmails, settings) {
   }
 }
 
-async function syncEmails() {
+// Only one sync at a time; callers that arrive meanwhile share the running one.
+let syncInFlight = null;
+function syncEmails(options = {}) {
+  if (syncInFlight) return syncInFlight;
+  syncInFlight = runSync(options).finally(() => {
+    syncInFlight = null;
+  });
+  return syncInFlight;
+}
+
+async function runSync(options = {}) {
   const settings = await getSettings();
   const localEmails = await getLocalEmails();
   if (!settings.backendUrl || !settings.apiSecret) {
@@ -202,7 +212,12 @@ async function syncEmails() {
   }
 
   try {
-    const data = await apiFetch(settings, "/api/emails");
+    // Ask the Worker "has anything changed since <token>?". If not, it answers
+    // {unchanged:true} cheaply and we keep the local list as it is.
+    const stored = await chrome.storage.local.get("syncVersion");
+    const since = !options.force && stored.syncVersion ? `?since=${encodeURIComponent(stored.syncVersion)}` : "";
+    const data = await apiFetch(settings, `/api/emails${since}`);
+    const unchanged = Boolean(data.unchanged);
     const remoteEmails = Array.isArray(data.emails) ? data.emails : [];
     const prevById = new Map(localEmails.map((e) => [e.id, e]));
     const remoteIds = new Set(remoteEmails.map((e) => e.id));
@@ -226,7 +241,13 @@ async function syncEmails() {
       }
     }
 
-    const sorted = await setLocalEmails(merged);
+    let sorted;
+    if (unchanged) {
+      sorted = [...localEmails].sort((a, b) => (Number(b.sentAt) || 0) - (Number(a.sentAt) || 0));
+    } else {
+      sorted = await setLocalEmails(merged);
+      if (data.version) await chrome.storage.local.set({ syncVersion: data.version });
+    }
     await chrome.storage.local.set({ lastSyncedAt: Date.now(), lastSyncError: null });
     await notifyNewOpens(newlyOpened, settings);
     if (settings.notifyOnOpen && newlyClicked.length) {
@@ -434,7 +455,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         sendResponse(await registerEmail(msg.payload));
         break;
       case "SYNC_EMAILS":
-        sendResponse(await syncEmails());
+        sendResponse(await syncEmails({ force: Boolean(msg.force) }));
         break;
       case "DELETE_EMAIL":
         sendResponse(await deleteEmail(msg.id));

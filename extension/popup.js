@@ -399,7 +399,7 @@ async function doSync() {
   setStatus("Syncing...");
   refreshBtn.disabled = true;
   refreshBtn.classList.add("spinning");
-  const res = await sendMsg({ type: "SYNC_EMAILS" });
+  const res = await sendMsg({ type: "SYNC_EMAILS", force: true });
   refreshBtn.disabled = false;
   refreshBtn.classList.remove("spinning");
   if (res?.ok) {

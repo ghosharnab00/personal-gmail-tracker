@@ -608,8 +608,33 @@
 
   window.addEventListener("hashchange", queueScan);
 
+  // Refresh ticks without having to click the extension icon: sync when Gmail
+  // loads, when the tab gets focus, and every 30s while it is visible. The Worker
+  // answers "unchanged" cheaply, so this costs almost nothing.
+  let lastKick = 0;
+  function kickSync() {
+    const now = Date.now();
+    if (now - lastKick < 20000) return;
+    lastKick = now;
+    try {
+      chrome.runtime.sendMessage({ type: "SYNC_EMAILS" }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // Extension was reloaded; this old page script is orphaned until Gmail is refreshed.
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) kickSync();
+  });
+  window.addEventListener("focus", kickSync);
+  setInterval(() => {
+    if (!document.hidden) kickSync();
+  }, 30000);
+
   const observer = new MutationObserver(queueScan);
   observer.observe(document.documentElement, { childList: true, subtree: true });
 
   loadInitialState();
+  kickSync();
 })();

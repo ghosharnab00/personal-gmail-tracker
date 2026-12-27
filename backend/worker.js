@@ -77,7 +77,9 @@ function isAuthorized(request, env) {
 function classifyClient(userAgent) {
   const ua = (userAgent || "").toLowerCase();
   if (ua.includes("googleimageproxy")) return "Gmail Image Proxy";
-  if (ua.includes("apple")) return "Apple Mail (may prefetch)";
+  // Match Apple Mail specifically. A bare "apple" would also catch every
+  // Safari/WebKit browser ("AppleWebKit"), which is not Apple Mail.
+  if (/apple\s?mail|com\.apple\.mail|applemail/.test(ua)) return "Apple Mail (may prefetch)";
   if (ua.includes("outlook") || ua.includes("microsoft")) return "Outlook";
   if (ua.includes("thunderbird")) return "Thunderbird";
   if (ua.includes("yahoo")) return "Yahoo Mail Proxy";
@@ -93,52 +95,164 @@ function isSafeHttpUrl(raw) {
   }
 }
 
-async function recordClick(env, id, targetUrl, request) {
-  const key = `email:${id}`;
-  const raw = await env.TRACK_KV.get(key);
-  if (!raw) return;
+// ---------------------------------------------------------------------------
+// Opens and clicks are stored as one tiny KV entry each ("hit:<id>:<time>:<rand>")
+// instead of rewriting the whole email record. KV has no atomic update, so the
+// old read-modify-write lost counts when several opens arrived together.
+// Hits live in the key metadata, so one list() call returns them with no get().
+// They are merged into the email record whenever it is read.
+// ---------------------------------------------------------------------------
+const HIT_PREFIX = "hit:";
+// A random token that changes whenever anything a client can see changes.
+// Clients send it back as ?since=<token>; if it still matches, the Worker answers
+// {unchanged:true} after ONE cheap get(), with no list() at all. That keeps fast
+// polling inside the free KV limits (list is capped at about 1,000 a day).
+const VERSION_KEY = "meta:version";
+const HIT_TTL_SECONDS = 60 * 60 * 24 * 400;
 
-  let record;
+function safeParse(raw) {
   try {
-    record = JSON.parse(raw);
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
   } catch {
-    return;
+    return null;
   }
+}
 
-  const nowMs = Date.now();
-  const userAgent = (request.headers.get("User-Agent") || "").slice(0, 180);
-  const clientHint = classifyClient(userAgent);
-  const clickEvents = Array.isArray(record.clickEvents) ? record.clickEvents : [];
-  clickEvents.push({ at: nowMs, url: targetUrl.slice(0, 300), client: clientHint });
+async function bumpVersion(env) {
+  const token = crypto.randomUUID();
+  await env.TRACK_KV.put(VERSION_KEY, token);
+  return token;
+}
 
-  record.clickCount = (record.clickCount || 0) + 1;
-  record.firstClickedAt = record.firstClickedAt || nowMs;
-  record.lastClickedAt = nowMs;
-  record.lastClickUrl = targetUrl.slice(0, 300);
-  record.clickEvents = clickEvents.slice(-MAX_EVENTS);
+async function writeHit(env, id, meta) {
+  const stamp = String(meta.at).padStart(13, "0");
+  const rand = crypto.randomUUID().slice(0, 8);
+  await env.TRACK_KV.put(`${HIT_PREFIX}${id}:${stamp}:${rand}`, "1", {
+    metadata: meta,
+    expirationTtl: HIT_TTL_SECONDS,
+  });
+  // Grace-period hits change nothing a client shows, so they don't bump the token.
+  if (meta.t !== "g") await bumpVersion(env);
+}
 
+async function listHits(env, prefix) {
+  const hits = [];
+  let cursor;
+  for (let page = 0; page < 20; page++) {
+    const res = await env.TRACK_KV.list({ prefix, limit: 1000, cursor });
+    for (const k of res.keys) {
+      if (!k.metadata) continue;
+      const idEnd = k.name.indexOf(":", HIT_PREFIX.length);
+      hits.push({ id: k.name.slice(HIT_PREFIX.length, idEnd), ...k.metadata });
+    }
+    if (res.list_complete || !res.cursor) break;
+    cursor = res.cursor;
+  }
+  return hits;
+}
+
+async function deleteHits(env, id) {
+  // Re-list from the start each round (no cursor) so deleting never skips keys.
+  for (let round = 0; round < 100; round++) {
+    const res = await env.TRACK_KV.list({ prefix: `${HIT_PREFIX}${id}:`, limit: 1000 });
+    if (!res.keys.length) break;
+    await Promise.all(res.keys.map((k) => env.TRACK_KV.delete(k.name)));
+  }
+}
+
+function applyHits(record, hits) {
+  if (!hits.length) return record;
+  const r = { ...record };
+  const events = Array.isArray(r.events) ? [...r.events] : [];
+  const clickEvents = Array.isArray(r.clickEvents) ? [...r.clickEvents] : [];
+  for (const h of [...hits].sort((a, b) => a.at - b.at)) {
+    if (h.t === "g") {
+      r.ignoredGraceHits = (r.ignoredGraceHits || 0) + 1;
+    } else if (h.t === "o") {
+      events.push({ at: h.at, client: h.client });
+      r.openCount = (r.openCount || 0) + 1;
+      r.firstOpenedAt = r.firstOpenedAt || h.at;
+      r.lastOpenedAt = Math.max(r.lastOpenedAt || 0, h.at);
+      r.lastClient = h.client;
+    } else if (h.t === "c") {
+      clickEvents.push({ at: h.at, url: h.url, client: h.client });
+      r.clickCount = (r.clickCount || 0) + 1;
+      r.firstClickedAt = r.firstClickedAt || h.at;
+      r.lastClickedAt = Math.max(r.lastClickedAt || 0, h.at);
+      r.lastClickUrl = h.url;
+    }
+  }
+  r.events = events.slice(-MAX_EVENTS);
+  r.clickEvents = clickEvents.slice(-MAX_EVENTS);
   // Clicking a link proves the email was opened even if images were blocked.
-  if (!record.openCount) {
-    record.openCount = 1;
-    record.firstOpenedAt = record.firstOpenedAt || nowMs;
-    record.lastOpenedAt = nowMs;
-    record.lastClient = clientHint;
+  if (!r.openCount && r.clickCount) {
+    const last = r.clickEvents[r.clickEvents.length - 1];
+    r.openCount = 1;
+    r.firstOpenedAt = r.firstOpenedAt || r.firstClickedAt;
+    r.lastOpenedAt = r.lastOpenedAt || r.lastClickedAt;
+    r.lastClient = r.lastClient || (last && last.client) || null;
   }
+  return r;
+}
 
-  await env.TRACK_KV.put(key, JSON.stringify(record));
+// Reads one email record with its hits merged in. Returns null if missing/corrupt.
+async function loadRecord(env, id) {
+  const raw = await env.TRACK_KV.get(`email:${id}`);
+  if (!raw) return null;
+  const record = safeParse(raw);
+  if (!record || typeof record !== "object") return null;
+  return applyHits(record, await listHits(env, `${HIT_PREFIX}${id}:`));
+}
+
+// Reads every email record (skipping corrupt ones) with hits merged in.
+// One unprefixed listing returns both email: and hit: keys, so a sync costs a
+// single KV list operation (the free plan allows about 1,000 a day).
+async function loadAllRecords(env) {
+  const emailKeys = [];
+  const byId = new Map();
+  let cursor;
+  for (let page = 0; page < 20; page++) {
+    const res = await env.TRACK_KV.list({ limit: 1000, cursor });
+    for (const k of res.keys) {
+      if (k.name.startsWith("email:")) {
+        emailKeys.push(k.name);
+      } else if (k.name.startsWith(HIT_PREFIX) && k.metadata) {
+        const idEnd = k.name.indexOf(":", HIT_PREFIX.length);
+        const id = k.name.slice(HIT_PREFIX.length, idEnd);
+        if (!byId.has(id)) byId.set(id, []);
+        byId.get(id).push({ id, ...k.metadata });
+      }
+    }
+    if (res.list_complete || !res.cursor) break;
+    cursor = res.cursor;
+  }
+  const records = await Promise.all(
+    emailKeys.slice(0, 500).map(async (name) => {
+      const val = await env.TRACK_KV.get(name);
+      const rec = val ? safeParse(val) : null;
+      if (!rec) return null;
+      return applyHits(rec, byId.get(rec.id) || []);
+    })
+  );
+  return records.filter(Boolean);
+}
+
+async function recordClick(env, id, targetUrl, request) {
+  const userAgent = (request.headers.get("User-Agent") || "").slice(0, 180);
+  await writeHit(env, id, {
+    t: "c",
+    at: Date.now(),
+    url: targetUrl.slice(0, 300),
+    client: classifyClient(userAgent),
+  });
 }
 
 async function recordOpen(env, id, request) {
-  const key = `email:${id}`;
-  const raw = await env.TRACK_KV.get(key);
-  if (!raw) return;
-
-  let record;
-  try {
-    record = JSON.parse(raw);
-  } catch {
-    return;
-  }
+  const raw = await env.TRACK_KV.get(`email:${id}`);
+  if (!raw) return; // unknown id: write nothing, so random pixel hits can't fill KV
+  const record = safeParse(raw);
+  if (!record) return;
 
   const nowMs = Date.now();
   const sentMs = Number(record.sentAt) || nowMs;
@@ -146,23 +260,12 @@ async function recordOpen(env, id, request) {
 
   // Ignore immediate send-time / self-preview fetches within the grace window.
   if (nowMs - sentMs < graceMs) {
-    record.ignoredGraceHits = (record.ignoredGraceHits || 0) + 1;
-    await env.TRACK_KV.put(key, JSON.stringify(record));
+    await writeHit(env, id, { t: "g", at: nowMs });
     return;
   }
 
   const userAgent = (request.headers.get("User-Agent") || "").slice(0, 180);
-  const clientHint = classifyClient(userAgent);
-  const events = Array.isArray(record.events) ? record.events : [];
-  events.push({ at: nowMs, client: clientHint });
-
-  record.openCount = (record.openCount || 0) + 1;
-  record.firstOpenedAt = record.firstOpenedAt || nowMs;
-  record.lastOpenedAt = nowMs;
-  record.lastClient = clientHint;
-  record.events = events.slice(-MAX_EVENTS);
-
-  await env.TRACK_KV.put(key, JSON.stringify(record));
+  await writeHit(env, id, { t: "o", at: nowMs, client: classifyClient(userAgent) });
 }
 
 export default {
@@ -202,10 +305,8 @@ export default {
       if (!raw) {
         return new Response("Link not found", { status: 404 });
       }
-      let record;
-      try {
-        record = JSON.parse(raw);
-      } catch {
+      const record = safeParse(raw);
+      if (!record) {
         return new Response("Invalid record", { status: 500 });
       }
       const allowlist = Array.isArray(record.links) ? record.links : [];
@@ -248,20 +349,7 @@ export default {
         const hours = Math.max(1, Math.min(720, Number(url.searchParams.get("hours") || 24)));
         const nowMs = Date.now();
         const cutoffMs = nowMs - hours * 3600 * 1000;
-        const list = await env.TRACK_KV.list({ prefix: "email:", limit: 500 });
-        const records = (
-          await Promise.all(
-            list.keys.map(async (k) => {
-              const val = await env.TRACK_KV.get(k.name);
-              if (!val) return null;
-              try {
-                return JSON.parse(val);
-              } catch {
-                return null;
-              }
-            })
-          )
-        ).filter(Boolean);
+        const records = await loadAllRecords(env);
 
         const inWindow = records.filter((r) => (Number(r.sentAt) || 0) >= cutoffMs);
         const read = inWindow.filter((r) => (r.openCount || 0) > 0);
@@ -306,22 +394,15 @@ export default {
       }
 
       if (method === "GET" && pathname === "/api/emails") {
-        const list = await env.TRACK_KV.list({ prefix: "email:", limit: 500 });
-        const records = await Promise.all(
-          list.keys.map(async (k) => {
-            const val = await env.TRACK_KV.get(k.name);
-            if (!val) return null;
-            try {
-              return JSON.parse(val);
-            } catch {
-              return null;
-            }
-          })
-        );
-        const emails = records
-          .filter(Boolean)
-          .sort((a, b) => (Number(b.sentAt) || 0) - (Number(a.sentAt) || 0));
-        return jsonResponse({ emails });
+        let version = await env.TRACK_KV.get(VERSION_KEY);
+        if (!version) version = await bumpVersion(env); // seed once for older data
+        const since = url.searchParams.get("since");
+        if (since && since === version) {
+          return jsonResponse({ unchanged: true, version });
+        }
+        const records = await loadAllRecords(env);
+        const emails = records.sort((a, b) => (Number(b.sentAt) || 0) - (Number(a.sentAt) || 0));
+        return jsonResponse({ emails, version });
       }
 
       if (method === "POST" && pathname === "/api/emails") {
@@ -344,8 +425,9 @@ export default {
 
         const key = `email:${id}`;
         const existingRaw = await env.TRACK_KV.get(key);
-        if (existingRaw) {
-          return jsonResponse({ email: JSON.parse(existingRaw), created: false });
+        const existing = existingRaw ? safeParse(existingRaw) : null;
+        if (existing) {
+          return jsonResponse({ email: await loadRecord(env, id), created: false });
         }
 
         const links = Array.isArray(body.links)
@@ -375,6 +457,7 @@ export default {
         };
 
         await env.TRACK_KV.put(key, JSON.stringify(record));
+        await bumpVersion(env);
         return jsonResponse({ email: record, created: true }, 201);
       }
 
@@ -389,7 +472,11 @@ export default {
         const key = `email:${itemMatch[1]}`;
         const raw = await env.TRACK_KV.get(key);
         if (!raw) return jsonResponse({ error: "Not found" }, 404);
-        const record = JSON.parse(raw);
+        const stored = safeParse(raw);
+        if (!stored) {
+          return jsonResponse({ error: "Stored record is corrupt. Delete it and re-send." }, 409);
+        }
+        const record = stored;
         if ("snoozeUntil" in body) {
           record.snoozeUntil = body.snoozeUntil === null ? null : Number(body.snoozeUntil) || null;
         }
@@ -397,11 +484,14 @@ export default {
           record.reminderDisabled = Boolean(body.reminderDisabled);
         }
         await env.TRACK_KV.put(key, JSON.stringify(record));
-        return jsonResponse({ email: record });
+        await bumpVersion(env);
+        return jsonResponse({ email: await loadRecord(env, itemMatch[1]) });
       }
 
       if (itemMatch && method === "DELETE") {
         await env.TRACK_KV.delete(`email:${itemMatch[1]}`);
+        await deleteHits(env, itemMatch[1]);
+        await bumpVersion(env);
         return jsonResponse({ ok: true, deleted: itemMatch[1] });
       }
 
@@ -410,7 +500,12 @@ export default {
         const key = `email:${resetMatch[1]}`;
         const raw = await env.TRACK_KV.get(key);
         if (!raw) return jsonResponse({ error: "Not found" }, 404);
-        const record = JSON.parse(raw);
+        const record = safeParse(raw);
+        if (!record) {
+          return jsonResponse({ error: "Stored record is corrupt. Delete it and re-send." }, 409);
+        }
+        await deleteHits(env, resetMatch[1]);
+        record.ignoredGraceHits = 0;
         record.openCount = 0;
         record.firstOpenedAt = null;
         record.lastOpenedAt = null;
@@ -422,6 +517,7 @@ export default {
         record.events = [];
         record.clickEvents = [];
         await env.TRACK_KV.put(key, JSON.stringify(record));
+        await bumpVersion(env);
         return jsonResponse({ email: record });
       }
 
